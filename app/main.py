@@ -17,7 +17,11 @@ from app.database import SessionLocal, engine, get_db
 from app.menus.menu_data import MENUS, cup_price, seed_menu
 from app.models import Base, Cup, MenuItem, Order
 from app.rate_limit import limit_writes
-from app.schemas import CupCreate, CupOut, MenuItemOut, OrderCreate, OrderOut
+
+##3 匯入以便整合jwt
+## 從 auth.py 借來三樣：登入櫃台核對帳密、發證機、門口警衛。
+from app.auth import check_admin, create_access_token, get_current_admin
+from app.schemas import CupCreate, CupOut, LoginIn, MenuItemOut, OrderCreate, OrderOut, TokenOut
 
 # 啟動時的準備工作
 # - 建立資料庫表格（已經存在的表不會被修改）
@@ -139,22 +143,31 @@ def create_order(data: OrderCreate, db: Session = Depends(get_db)):
     return save(db, Order(**data.model_dump()))
 
 
-# 結單：任何人都可以結單；找不到訂單回 404，結單後回傳這張訂單最新的樣子
-@app.post("/orders/{order_id}/close", response_model=OrderOut, dependencies=[Depends(limit_writes)])
+# 結單：只有管理者可以結單；沒登入回 401，找不到訂單回 404
+@app.post("/orders/{order_id}/close", response_model=OrderOut, dependencies=[Depends(limit_writes), Depends(get_current_admin)])
 def close_order(order: Order = Depends(get_order), db: Session = Depends(get_db)):
     order.is_open = False
     return save(db, order)
 
 
-# 刪除整張訂單：任何人都可以刪，找不到回 404
+# 刪除整張訂單：只有管理者可以刪；沒登入回 401，找不到回 404
 # 先把這張單裡的每一杯標記刪除（否則外鍵會擋住刪除訂單），再標記訂單本身，最後一次 commit 真正刪掉，回 204
-@app.delete("/orders/{order_id}", status_code=204, dependencies=[Depends(limit_writes)])
+@app.delete("/orders/{order_id}", status_code=204, dependencies=[Depends(limit_writes), Depends(get_current_admin)])
 def delete_order(order: Order = Depends(get_order), db: Session = Depends(get_db)):
     for cup in order.cups:
         db.delete(cup)
     db.delete(order)
     db.commit()
 
+## jwt新增
+
+# 登入櫃台：帳密對了就發一張通行證；錯了回 401
+# 掛上 limit_writes，一分鐘最多試 20 次，防止有人一直猜密碼
+@app.post("/login", response_model=TokenOut, dependencies=[Depends(limit_writes)])
+def login(data: LoginIn):
+    if not check_admin(data.username, data.password):
+        raise HTTPException(status_code=401, detail="帳號或密碼錯誤")
+    return TokenOut(access_token=create_access_token(data.username))
 
 # ---------- 飲料 ----------
 
