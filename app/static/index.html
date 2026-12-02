@@ -447,6 +447,7 @@
     // 通行證在瀏覽器抽屜（localStorage）裡的標籤
     const TOKEN_KEY = "drink_order_token";
     // Google 發給這個網站的店家編號；本來就會出現在網頁上，不是機密
+    // ⚠ 自己架站要換成你自己的：到 Google Cloud Console 建 OAuth 用戶端，跟 .env 的 GOOGLE_CLIENT_ID 填同一個（見 README）
     const GOOGLE_CLIENT_ID = "362938576037-c38lr19sgp6l6g2ln6luisefsq5p49qn.apps.googleusercontent.com";
     const DRINK_NOTES = { "麵茶": "古早味炒麵粉，含麩質" };
     const app = document.getElementById("app");
