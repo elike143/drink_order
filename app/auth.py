@@ -20,6 +20,16 @@ import secrets
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+## 4 Google 驗證處
+# 用 Google 官方套件驗 Google 發的身分證，驗過才知道他是哪個 Google 帳號
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+
+## 5 會員警衛
+# 會員警衛要查名冊，所以要拿資料庫連線（Session、get_db）和會員資料表（User）
+from sqlalchemy.orm import Session
+from app.database import get_db
+from app.models import User
 
 # 打開 .env 這個保險箱，拿出密鑰；別人沒有這把鑰匙，就偽造不了通行證
 load_dotenv()
@@ -72,3 +82,49 @@ def get_current_admin(credentials: HTTPAuthorizationCredentials | None = Depends
 
     # 驗過了，告訴後面的程式「是誰」
     return payload["sub"]
+
+## 4
+# 從保險箱拿出店家編號（Client ID）和管理者名單；名單轉成小寫的集合，比對時不分大小寫
+GOOGLE_CLIENT_ID = os.environ["GOOGLE_CLIENT_ID"]
+ADMIN_EMAILS = {e.strip().lower() for e in os.environ["ADMIN_EMAILS"].split(",") if e.strip()}
+
+# Google 驗證處：章是 Google 蓋的、是發給這家店的、沒過期、email 有驗證過，才回傳身分證上的資料
+def verify_google_token(credential: str) -> dict:
+    try:
+        info = id_token.verify_oauth2_token(credential, google_requests.Request(), GOOGLE_CLIENT_ID)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Google 登入驗證失敗")
+    if not info.get("email_verified"):
+        raise HTTPException(status_code=401, detail="這個 Google 帳號的 email 還沒驗證")
+    return info
+
+# 這個 email 在管理者名單上嗎
+def is_admin(email: str) -> bool:
+    return email.lower() in ADMIN_EMAILS
+
+## 5
+# 會員警衛：先請門口警衛驗證件，再拿證上的會員編號去名冊找人，找到才放行，並把「這個會員」交給後面的程式
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    # 沿用門口警衛：沒帶證、證是假的、證過期，它都會直接回 401；通過就拿到 sub（證上寫的「發給誰」）
+    sub = get_current_admin(credentials)
+
+    # 用帳密登入拿到的舊通行證，sub 是 "ERIC" 這種名字而不是數字，不是 Google 會員，請他改用 Google 登入
+    if not sub.isdigit():
+        raise HTTPException(status_code=401, detail="請用 Google 登入", headers={"WWW-Authenticate": "Bearer"})
+
+    # 用會員編號去名冊（users 表）找人；證是真的但人被刪了，也當作沒登入
+    user = db.get(User, int(sub))
+    if user is None:
+        raise HTTPException(status_code=401, detail="找不到這個帳號，請重新登入", headers={"WWW-Authenticate": "Bearer"})
+    return user
+
+## 6 權限檢查
+# 這筆資料是你開的／你點的，或你在管理者名單上，才放行；否則回 403
+# 舊資料的 owner_id 是空的（None），不會等於任何人的編號，所以只有管理者能動
+def require_owner_or_admin(owner_id: int | None, user: User) -> None:
+    if owner_id == user.id or is_admin(user.email):
+        return
+    raise HTTPException(status_code=403, detail="只有本人或管理者可以這樣做")

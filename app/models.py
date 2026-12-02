@@ -15,18 +15,35 @@ from sqlalchemy.dialects.postgresql import ARRAY
 class Base(DeclarativeBase):
     pass
 
+### 3
+# 會員名冊 users：第一次用 Google 登入時自動加入
+# - id：主鍵，資料庫自動產生，orders、cups 的 owner_id 就是指向它
+# - google_sub：Google 帳號的固定編號，email 可能會改，這個永遠不變，所以用它認人；不能重複
+# - email：登入的 Gmail，比對 .env 的 ADMIN_EMAILS 判斷是不是管理者；不能重複
+# - name：Google 帳號上的名字，畫面上顯示用
+# - created_at：第一次登入的時間，由資料庫自動填入
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    google_sub: Mapped[str] = mapped_column(String(255), unique=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True)
+    name: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
 # 訂單資料表 orders
 # - id：主鍵，資料庫自動產生
 # - shop_name：店家名稱
 # - created_at：開單時間，由資料庫在新增時自動填入
 # - is_open：是否還在收單，預設是 True
 # - cups：這張訂單底下的所有杯，SQLAlchemy 會透過外鍵 order_id 自動找出來
+# - owner_id：開單的人，指向 users.id；舊單不知道是誰開的，留空
 class Order(Base):
     __tablename__ = "orders"
     id: Mapped[int] = mapped_column(primary_key=True)
     shop_name: Mapped[str] = mapped_column(String(50))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     is_open: Mapped[bool] = mapped_column(default=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
     cups: Mapped[list["Cup"]] = relationship()
 
 # 每一杯飲料的資料表 cups
@@ -37,6 +54,7 @@ class Order(Base):
 # - add：備註，選填，例如「茶味重」
 # - toppings：加料，直接存成清單，沒加料就是空清單
 # - price：單杯價格，由後端計算，必填
+# - owner_id：點這杯的人，指向 users.id；舊的杯不知道是誰點的，留空。who_order 照舊保留，是畫面上顯示的名字
 class Cup(Base):
     __tablename__ = "cups"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -49,6 +67,7 @@ class Cup(Base):
     add: Mapped[str | None] = mapped_column(String(100))
     toppings: Mapped[list[str]] = mapped_column(ARRAY(String(10)), default=list)
     price: Mapped[int]
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
 
 # 菜單品項資料表 menu_items，一筆是一種飲料
 # - shop：哪一家店

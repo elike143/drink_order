@@ -18,6 +18,11 @@ class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
 
+## 4
+# 用 Google 登入時送來的資料：前端從 Google 拿到的身分證，Google 把它叫做 credential
+class GoogleLoginIn(BaseModel):
+    credential: str = Field(min_length=1)
+
 ## 1 
 # 開單時送來的資料格式
 # - shop_name：店家名，必填，1～50 個字（不能空白）
