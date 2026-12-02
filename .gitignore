@@ -276,3 +276,6 @@ Claude outputs/
 
 # Claude Code 的專案說明檔，只給自己的 Claude 用，不上傳
 /CLAUDE.md
+
+# 測試jwt用
+auth_check.py

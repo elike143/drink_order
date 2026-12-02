@@ -6,6 +6,24 @@ from typing import Literal
 from datetime import datetime
 from pydantic import BaseModel, Field, ConfigDict
 
+
+## 2
+# 登入時送來的申請表：帳號、密碼都必填
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=50)
+    password: str = Field(min_length=1, max_length=100)
+
+# 登入成功領到的單子：通行證本身，加上它的種類
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+## 4
+# 用 Google 登入時送來的資料：前端從 Google 拿到的身分證，Google 把它叫做 credential
+class GoogleLoginIn(BaseModel):
+    credential: str = Field(min_length=1)
+
+## 1 
 # 開單時送來的資料格式
 # - shop_name：店家名，必填，1～50 個字（不能空白）
 class OrderCreate(BaseModel):
@@ -20,12 +38,6 @@ class OrderOut(OrderCreate):
     model_config = ConfigDict(from_attributes=True)
 
 # 點一杯時送來的資料格式，送不符合的值會被拒絕（422）
-# - who_order：誰點的，1～10 個字
-# - drink_name：飲料名，1～100 個字
-# - ice：冰塊，只能是 正常冰／少冰／去冰／熱飲
-# - sugar：糖分，只能是 正常／9分／少糖／半糖／微糖／無糖
-# - size：尺寸，只能是 M 或 L
-# - add：備註，選填，最多 100 字
 # - toppings：加料，可複選；前五種是五十嵐、後兩種是得正，哪家店能加什麼由 cup_price 檢查
 # 前端送來的 price 不在這裡，會被忽略，價格一律由後端計算
 class CupCreate(BaseModel):
@@ -56,3 +68,4 @@ class MenuItemOut(BaseModel):
     price_l: int | None
     hot_ok: bool
     model_config = ConfigDict(from_attributes=True)
+

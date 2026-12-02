@@ -94,6 +94,8 @@
     .masthead { padding: 28px 0 8px; }
     .brand { color: #fff; text-decoration: none; font-size: 34px; text-shadow: 3px 3px 0 var(--ink); }
     .tagline { margin: 0; color: #fff; font-size: 14px; text-shadow: 1px 1px 0 var(--ink); }
+    /* Google 登入區：按鈕和「已登入」放在標題下方同一列 */
+    .account-bar { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; min-height: 40px; }
     h2, h3 { color: #fff; text-shadow: 2px 2px 0 var(--ink); }
     h2 { font-size: 22px; margin: 32px 0 12px; }
     h3 { font-size: 19px; margin: 28px 0 10px; }
@@ -170,6 +172,9 @@
     .pill.closed { --bg: #eee; color: var(--ink-soft); }
     .is-closed a { opacity: 0.75; }
     .empty { color: #fff; text-shadow: 1px 1px 0 var(--ink); padding: 12px 0; }
+    /* 頁尾：小字白色連結，放在內容最下面 */
+    .site-footer { margin-top: 40px; text-align: center; font-size: 14px; }
+    .site-footer a { color: #fff; text-shadow: 1px 1px 0 var(--ink); }
 
     /*
       訂單頁上方
@@ -284,6 +289,8 @@
     @media (prefers-reduced-motion: reduce) { .btn:active { transform: none; } }
     @media (max-width: 380px) { .two-col { grid-template-columns: 1fr; } }
   </style>
+  <!-- Google 登入按鈕的官方程式；async 讓它在背景下載，不會卡住網頁 -->
+  <script src="https://accounts.google.com/gsi/client" async></script>
 </head>
 <body>
   <!--
@@ -307,8 +314,17 @@
     <header class="masthead">
       <a class="brand" href="#/">訂飲料</a>
       <p class="tagline">開一張單，大家各自點，負責人一次收錢。</p>
+      <!-- Google 登入區：沒登入時顯示 Google 按鈕；登入後換成「已登入」和登出按鈕 -->
+      <div class="account-bar">
+        <div id="google-button"></div>
+        <p id="account-status" class="tagline" hidden>
+          已登入 <button class="btn wob" id="logout" type="button">登出</button>
+        </p>
+      </div>
     </header>
     <main id="app"></main>
+    <!-- 頁尾：隱私權政策的連結；Google 規定首頁要連得到這一頁 -->
+    <footer class="site-footer"><a href="/static/privacy.html">隱私權政策</a></footer>
   </div>
   <div id="toast" class="wob" role="status" aria-live="polite" hidden></div>
 
@@ -428,6 +444,10 @@
     };
     let latestPriceRequest = 0;
     const NAME_KEY = "drink_order_name";
+    // 通行證在瀏覽器抽屜（localStorage）裡的標籤
+    const TOKEN_KEY = "drink_order_token";
+    // Google 發給這個網站的店家編號；本來就會出現在網頁上，不是機密
+    const GOOGLE_CLIENT_ID = "362938576037-c38lr19sgp6l6g2ln6luisefsq5p49qn.apps.googleusercontent.com";
     const DRINK_NOTES = { "麵茶": "古早味炒麵粉，含麩質" };
     const app = document.getElementById("app");
     const toast = document.getElementById("toast");
@@ -454,6 +474,20 @@
       try { localStorage.setItem(NAME_KEY, name); } catch { }
     }
 
+    // 通行證：放進抽屜、拿出來、丟掉；瀏覽器不允許儲存時就當作沒登入
+    function readToken() {
+      try { return localStorage.getItem(TOKEN_KEY) || ""; }
+      catch { return ""; }
+    }
+
+    function saveToken(token) {
+      try { localStorage.setItem(TOKEN_KEY, token); } catch { }
+    }
+
+    function clearToken() {
+      try { localStorage.removeItem(TOKEN_KEY); } catch { }
+    }
+
     // 把後端回傳的錯誤整理成看得懂的一句話
     // - FastAPI 的錯誤內容都放在 detail
     // - detail 是文字：自己寫的 HTTPException，例如「找不到這張訂單」，直接顯示
@@ -477,12 +511,15 @@
     // 告訴後端送的是 JSON，再加上呼叫時指定的方法和內容；回應轉成 JavaScript 資料（轉不了就是 null），
     // 不是 2xx 就丟出整理好的錯誤，成功就回傳資料
     async function api(path, options = {}) {
-      const response = await fetch(path, {
-        headers: { "Content-Type": "application/json" },
-        ...options,
-      });
+      // 有通行證就寫在 Authorization 便條上，後端的警衛才會放行
+      const headers = { "Content-Type": "application/json" };
+      const token = readToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const response = await fetch(path, { headers, ...options });
       let data = null;
       try { data = await response.json(); } catch { }
+      // 401：通行證沒了或過期，丟掉它，畫面換回 Google 登入按鈕和「請先登入」提示
+      if (response.status === 401) { clearToken(); renderAccountBar(); route(); }
       if (!response.ok) throw new Error(errorMessage(response.status, data));
       return data;
     }
@@ -500,10 +537,25 @@
     }
 
     // 依網址決定顯示哪一頁：#/orders/數字 是訂單頁，其他情況顯示首頁
+    // 沒登入：不呼叫任何訂單 API，只顯示「請先登入」的提示；網址留著，登入後 route() 會再跑一次，回到原本要看的那張單
     function route() {
+      if (!readToken()) {
+        renderLoginGate();
+        return;
+      }
       const match = location.hash.match(/^#\/orders\/(\d+)$/);
       if (match) renderOrder(Number(match[1]));
       else renderHome();
+    }
+
+    // 沒登入時的畫面：一行提示，請他按上方的 Google 按鈕
+    function renderLoginGate() {
+      const hint = document.createElement("p");
+      hint.className = "empty";
+      hint.textContent = "請先用上方的 Google 按鈕登入，才能看訂單、開單和點飲料。";
+      app.replaceChildren(hint);
+      document.querySelector(".page").classList.remove("wide");
+      document.title = "訂飲料";
     }
 
     // 顯示首頁
@@ -532,6 +584,7 @@
       }
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
+        if (!requireLogin("開單")) return;
         const button = form.querySelector("button");
         button.disabled = true;
         try {
@@ -869,6 +922,7 @@
     // 4. 失敗時顯示錯誤，表單內容保留不清掉，並恢復按鈕
     async function submitCup(event, orderId, form) {
       event.preventDefault();
+      if (!requireLogin("點飲料")) return;
       const button = form.querySelector("button[type=submit]");
       button.disabled = true;
       const data = new FormData(form);
@@ -966,6 +1020,59 @@
     }
 
     // 網址 # 後面改變時重新決定顯示哪一頁；打開網頁時先顯示一次
+    // 依抽屜裡有沒有通行證，決定顯示 Google 按鈕還是「已登入」
+    function renderAccountBar() {
+      const loggedIn = Boolean(readToken());
+      document.getElementById("google-button").hidden = loggedIn;
+      document.getElementById("account-status").hidden = !loggedIn;
+    }
+
+    // 開單、點飲料前先看抽屜裡有沒有通行證；沒有就提示先登入、捲回最上面的 Google 按鈕，不送出
+    // （畫面上看得到表單時通常已登入，這裡是防通行證剛好過期的保險）
+    function requireLogin(action) {
+      if (readToken()) return true;
+      showToast(`請先用 Google 登入才能${action}`, true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return false;
+    }
+
+    // Google 登入成功後會呼叫這裡，帶著 Google 發的身分證（credential）
+    // 交給後端 /auth/google 換成我們自己的通行證，放進抽屜
+    async function handleGoogleCredential(response) {
+      try {
+        const data = await api("/auth/google", {
+          method: "POST",
+          body: JSON.stringify({ credential: response.credential }),
+        });
+        saveToken(data.access_token);
+        renderAccountBar();
+        showToast("已登入");
+        route();
+      } catch (error) {
+        showToast(error.message, true);
+      }
+    }
+
+    // Google 的程式下載好之後，設定店家編號並畫出登入按鈕
+    function initGoogle() {
+      google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: handleGoogleCredential });
+      google.accounts.id.renderButton(document.getElementById("google-button"), {
+        theme: "outline", size: "large", text: "signin_with", locale: "zh-TW",
+      });
+    }
+    if (window.google && google.accounts) initGoogle();
+    else window.onGoogleLibraryLoad = initGoogle;
+
+    // 登出：丟掉通行證，換回 Google 按鈕
+    document.getElementById("logout").addEventListener("click", () => {
+      clearToken();
+      renderAccountBar();
+      showToast("已登出");
+      route();
+    });
+
+    renderAccountBar();
+
     window.addEventListener("hashchange", route);
     route();
   </script>

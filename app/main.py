@@ -15,9 +15,12 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, engine, get_db
 from app.menus.menu_data import MENUS, cup_price, seed_menu
-from app.models import Base, Cup, MenuItem, Order
+from app.models import Base, Cup, MenuItem, Order, User
 from app.rate_limit import limit_writes
-from app.schemas import CupCreate, CupOut, MenuItemOut, OrderCreate, OrderOut
+
+# 從 auth.py 借：發證機、會員警衛、權限檢查、Google 驗證處
+from app.auth import create_access_token, get_current_user, require_owner_or_admin, verify_google_token
+from app.schemas import CupCreate, CupOut, GoogleLoginIn, MenuItemOut, OrderCreate, OrderOut, TokenOut
 
 # 啟動時的準備工作
 # - 建立資料庫表格（已經存在的表不會被修改）
@@ -118,13 +121,13 @@ def get_price(
 
 # 看最新的訂單：依編號由新到舊，最多 ORDER_LIST_LIMIT 張，避免訂單越來越多時一次回傳全部
 # scalars() 把每一筆資料轉成 Order 物件，all() 全部放進 list，再由 OrderOut 決定回傳格式
-@app.get("/orders", response_model=list[OrderOut])
+@app.get("/orders", response_model=list[OrderOut],dependencies=[Depends(get_current_user)])
 def list_orders(db: Session = Depends(get_db)):
     return db.scalars(select(Order).order_by(Order.id.desc()).limit(ORDER_LIST_LIMIT)).all()
 
 
 # 看單張訂單：找不到回 404；訂單頁用它，所以不在最新清單裡的舊訂單也打得開
-@app.get("/orders/{order_id}", response_model=OrderOut)
+@app.get("/orders/{order_id}", response_model=OrderOut,dependencies=[Depends(get_current_user)])
 def read_order(order: Order = Depends(get_order)):
     return order
 
@@ -133,33 +136,55 @@ def read_order(order: Order = Depends(get_order)):
 # 店名必須是 MENUS 裡有菜單的店，否則回 400，避免繞過前端開出點不了任何飲料的空單（例如「麥當勞」）
 # 寫入的路由都掛上 limit_writes，送太頻繁回 429
 @app.post("/orders", response_model=OrderOut, status_code=201, dependencies=[Depends(limit_writes)])
-def create_order(data: OrderCreate, db: Session = Depends(get_db)):
+def create_order(data: OrderCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if data.shop_name not in MENUS:
         raise HTTPException(status_code=400, detail="沒有這家店的菜單")
-    return save(db, Order(**data.model_dump()))
+    # 前端送來的店名，加上「是誰開的」一起存
+    return save(db, Order(**data.model_dump(), owner_id=user.id))
 
 
-# 結單：任何人都可以結單；找不到訂單回 404，結單後回傳這張訂單最新的樣子
+# 結單：要登入（401），而且是開單的人或管理者（403）；找不到訂單回 404
 @app.post("/orders/{order_id}/close", response_model=OrderOut, dependencies=[Depends(limit_writes)])
-def close_order(order: Order = Depends(get_order), db: Session = Depends(get_db)):
+def close_order(order: Order = Depends(get_order), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    # 拿這張單的開單人，跟現在登入的人比對
+    require_owner_or_admin(order.owner_id, user)
     order.is_open = False
     return save(db, order)
 
 
-# 刪除整張訂單：任何人都可以刪，找不到回 404
+# 刪除整張訂單：要登入（401），而且是開單的人或管理者（403）；找不到回 404
 # 先把這張單裡的每一杯標記刪除（否則外鍵會擋住刪除訂單），再標記訂單本身，最後一次 commit 真正刪掉，回 204
 @app.delete("/orders/{order_id}", status_code=204, dependencies=[Depends(limit_writes)])
-def delete_order(order: Order = Depends(get_order), db: Session = Depends(get_db)):
+def delete_order(order: Order = Depends(get_order), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    # 拿這張單的開單人，跟現在登入的人比對；不是本人也不是管理者就回 403，下面不會執行
+    require_owner_or_admin(order.owner_id, user)
     for cup in order.cups:
         db.delete(cup)
     db.delete(order)
     db.commit()
 
 
+## 4
+# Google 登入櫃台：驗過 Google 身分證，用 sub 在會員名冊找人，沒有就新增，最後發我們自己的通行證
+@app.post("/auth/google", response_model=TokenOut, dependencies=[Depends(limit_writes)])
+def google_login(data: GoogleLoginIn, db: Session = Depends(get_db)):
+    info = verify_google_token(data.credential)
+
+    # 用 Google 帳號的固定編號找人；第一次來就建一筆，來過的就更新 email 和名字（可能改過）
+    user = db.scalar(select(User).where(User.google_sub == info["sub"]))
+    if user is None:
+        user = User(google_sub=info["sub"], email=info["email"], name=info.get("name", info["email"]))
+    else:
+        user.email = info["email"]
+        user.name = info.get("name", info["email"])
+    user = save(db, user)
+
+    # 發我們自己的通行證，sub 寫會員編號（轉成文字，JWT 規定 sub 要是字串）
+    return TokenOut(access_token=create_access_token(str(user.id)))
 # ---------- 飲料 ----------
 
 # 看某張訂單裡的所有飲料：找不到訂單回 404，找到就回傳它底下的每一杯
-@app.get("/orders/{order_id}/cups", response_model=list[CupOut])
+@app.get("/orders/{order_id}/cups", response_model=list[CupOut],dependencies=[Depends(get_current_user)])
 def list_cups_in_order(order: Order = Depends(get_order)):
     return order.cups
 
@@ -171,7 +196,7 @@ def list_cups_in_order(order: Order = Depends(get_order)):
 # 4. 價格只信任後端，由 calc_price 計算，規則不允許（包含同一種料重複）時回 400 和原因
 # 5. 前端資料加上算好的價格和訂單編號存進資料庫
 @app.post("/orders/{order_id}/cups", response_model=CupOut, status_code=201, dependencies=[Depends(limit_writes)])
-def create_cup(data: CupCreate, order: Order = Depends(get_order), db: Session = Depends(get_db)):
+def create_cup(data: CupCreate, order: Order = Depends(get_order), db: Session = Depends(get_db),user: User = Depends(get_current_user)):
     if not order.is_open:
         raise HTTPException(status_code=400, detail="這張訂單已經關閉，不能再點")
     if len(order.cups) >= MAX_CUPS_PER_ORDER:
@@ -187,18 +212,17 @@ def create_cup(data: CupCreate, order: Order = Depends(get_order), db: Session =
         raise HTTPException(status_code=400, detail="奶蓋系列固定少冰")
 
     price = calc_price(item, data.size, data.toppings)
-    return save(db, Cup(**data.model_dump(), price=price, order_id=order.id))
+    return save(db, Cup(**data.model_dump(), price=price, order_id=order.id,owner_id=user.id))
 
 
-# 刪除一杯：任何人都可以刪，但已經結單就不能刪
-# - 用主鍵找這杯，找不到或這杯不屬於網址上的訂單回 404
-# - 這杯所屬的訂單已經結單回 400
-# - 刪掉之後回 204（成功，但沒有內容要回傳）
+# 刪除一杯：要登入，而且是點這杯的人或管理者，已經結單就不能刪
 @app.delete("/orders/{order_id}/cups/{cup_id}", status_code=204, dependencies=[Depends(limit_writes)])
-def delete_cup(order_id: int, cup_id: int, db: Session = Depends(get_db)):
+def delete_cup(order_id: int, cup_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     cup = db.get(Cup, cup_id)
     if not cup or cup.order_id != order_id:
         raise HTTPException(status_code=404, detail="找不到這杯飲料")
+    # 先確定這杯存在，才能拿它的 owner_id 來比對
+    require_owner_or_admin(cup.owner_id, user)
     order = db.get(Order, order_id)
     if order is None or not order.is_open:
         raise HTTPException(status_code=400, detail="已經結單，不能刪除")

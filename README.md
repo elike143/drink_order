@@ -49,6 +49,18 @@ docker compose up -d              # 啟動 PostgreSQL
 uvicorn app.main:app --reload     # 第一次啟動會自動建表、寫入菜單
 ```
 
+### 架自己的站要改的地方
+
+後端的設定都在 `.env`（照 `.env.example` 填）。另外有兩個值寫在前端檔案裡，搜尋 `⚠` 就找得到：
+
+| 檔案 | 要改什麼 |
+| --- | --- |
+| `.env` | `SECRET_KEY`、`GOOGLE_CLIENT_ID`、`ADMIN_EMAILS`：（管理者的 Gmail） |
+| `app/static/index.html` | `GOOGLE_CLIENT_ID`，跟 `.env` 填同一個 |
+| `app/static/privacy.html` | 「刪除資料」的聯絡 email（兩處） |
+
+`GOOGLE_CLIENT_ID` 要到 Google Cloud Console 建立「網頁應用程式」類型的 OAuth 用戶端，並把你的網址加進「已授權的 JavaScript 來源」。
+
 打開 http://127.0.0.1:8000/ 是點餐頁，http://127.0.0.1:8000/docs 可以直接測試每支 API。
 
 ## 已知限制
