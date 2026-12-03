@@ -22,13 +22,15 @@ _lock = Lock()
 
 
 # 找出請求來自哪個 IP
-# 部署在 Render 時，請求會先經過 Render 的代理，真正的來源 IP 放在 X-Forwarded-For 的第一個；
-# 本機直接連線沒有這個 header，就用連線本身的 IP
-# 注意：X-Forwarded-For 可以被偽造，換 IP 就能繞過單一 IP 的限制，所以另外有全站上限當最後一道防線
+# 部署在 Render 時，請求會先經過 Cloudflare 再到 Render 的代理，Cloudflare 會把真正的來源 IP 放在 CF-Connecting-IP
+# 不用 X-Forwarded-For：Render 不會清掉使用者自己帶的 X-Forwarded-For，只會往後接，所以第一個可以被偽造，
+# 最後一個又是 Cloudflare 機器的 IP，取哪一個都不對
+# 本機直接連線沒有 CF-Connecting-IP，就用連線本身的 IP
+# 全站上限仍然保留，萬一來源 IP 判斷失準，還有最後一道防線
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    cf_ip = request.headers.get("cf-connecting-ip")
+    if cf_ip:
+        return cf_ip.strip()
     return request.client.host if request.client else "unknown"
 
 
