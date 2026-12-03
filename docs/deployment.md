@@ -33,6 +33,11 @@ flowchart LR
 | --- | --- |
 | `DATABASE_URL` | Neon 的連線網址，開頭要從 `postgresql://` 改成 `postgresql+psycopg://`（專案用的是 psycopg 3） |
 | `PYTHON_VERSION` | 跟本機開發用的版本一致 |
+| `SECRET_KEY` | 簽 JWT 通行證用的鑰匙，用 `python -c "import secrets; print(secrets.token_hex(32))"` 產生；跟本機的值不要一樣 |
+| `GOOGLE_CLIENT_ID` | Google 登入的用戶端編號，跟 `app/static/index.html` 裡的同一個 |
+| `ADMIN_EMAILS` | 管理者的 Gmail，多個用逗號隔開 |
+
+少設任何一個，程式啟動時就會因為讀不到而當掉。Render 的網址也要加進 Google OAuth 用戶端的「已授權的 JavaScript 來源」，否則登入按鈕會報錯。
 
 啟動時會自動建表，並把資料庫的菜單同步成 `app/menus/` 裡的內容（新增、更新價格、刪掉檔案裡已經沒有的品項），所以第一次部署不用另外初始化資料庫，之後改菜單也只要重新部署。
 
