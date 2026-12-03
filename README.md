@@ -69,7 +69,7 @@ uvicorn app.main:app --reload     # 第一次啟動會自動建表、寫入菜�
 ## 已知限制
 
 - 次數限制的紀錄存在記憶體，只適用一個程序，伺服器重開就清空
-- 用 `X-Forwarded-For` 認 IP，這個 header 可以偽造。全站上限能擋住灌資料，但有心人也能用它讓所有人一分鐘內都不能點單。現在已經有登入，下一步改成依帳號限制次數
+- 用 Cloudflare 加上的 `CF-Connecting-IP` 認 IP，不用可以偽造的 `X-Forwarded-For`；但 Render 官方文件沒有寫這個行為，以後可能會變。換 IP 的人仍然能繞過單一 IP 的限制，全站上限擋得住灌資料，但有心人也能用它讓所有人一分鐘內都不能點單。現在已經有登入，下一步改成依帳號限制次數
 - 用 `create_all` 建表：新增資料表會自動建立，但幫已經存在的表加欄位，要手動跑 `docs/SQL/` 裡的 SQL（本機和 Neon 都要）。下一步改用 Alembic
 - 加料規則用 if 依店名分支，每多一家店就要改程式
 - 還沒有自動測試，目前用 FastAPI 的 `TestClient` 寫臨時腳本手動驗證。下一步加 GitHub Actions，每次開 PR 自動跑 pytest
