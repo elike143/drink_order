@@ -160,7 +160,7 @@ def close_order(order: Order = Depends(get_order), db: Session = Depends(get_db)
     # 拿這張單的開單人，跟現在登入的人比對
     require_owner_or_admin(order.owner_id, user)
     order.is_open = False
-     # 記下誰結了哪張單；save() 裡的 commit 會把結單和紀錄一起存進去
+    # 記下誰結了哪張單；save() 裡的 commit 會把結單和紀錄一起存進去
     log_action(db, user, "close_order", order.id, detail=order.shop_name)
     return save(db, order)
 
@@ -229,7 +229,7 @@ def create_cup(data: CupCreate, order: Order = Depends(get_order), db: Session =
         raise HTTPException(status_code=400, detail="奶蓋系列固定少冰")
 
     price = calc_price(item, data.size, data.toppings)
-        # 前端資料加上算好的價格、訂單編號、點單的人，先放進暫存
+    # 前端資料加上算好的價格、訂單編號、點單的人，先放進暫存
     cup = Cup(**data.model_dump(), price=price, order_id=order.id, owner_id=user.id)
     db.add(cup)
     # flush：先送進資料庫換到這杯的編號，紀錄要用
@@ -252,7 +252,7 @@ def delete_cup(order_id: int, cup_id: int, db: Session = Depends(get_db), user: 
     order = db.get(Order, order_id)
     if order is None or not order.is_open:
         raise HTTPException(status_code=400, detail="已經結單，不能刪除")
-     # 記下誰結了哪張單；save() 裡的 commit 會把結單和紀錄一起存進去
+    # 記下誰刪了哪一杯；下面的 commit 會把刪杯和紀錄一起存進去
     log_action(db, user, "delete_cup", order_id, cup_id, detail=f"{cup.who_order} 的 {cup.drink_name}")
     db.delete(cup)
     db.commit()

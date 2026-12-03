@@ -88,9 +88,9 @@ class MenuItem(Base):
     price_l: Mapped[int | None]
     hot_ok: Mapped[bool] = mapped_column(default=True)
 
-# 操作紀錄表 action_logs：結單、刪單、刪杯時各寫一筆，事後查得到是誰做的
+# 操作紀錄表 action_logs：開單、點杯、結單、刪單、刪杯時各寫一筆，事後查得到是誰做的
 # - user_id：做這件事的人，指向 users.id
-# - action：做了什麼，close_order／delete_order／delete_cup 三種
+# - action：做了什麼，create_order／create_cup／close_order／delete_order／delete_cup 五種
 # - order_id、cup_id：對哪張單、哪一杯；故意不設外鍵，因為單和杯刪掉之後紀錄還要留著
 # - detail：當下的內容快照，例如「五十嵐，3 杯」，因為原本的資料可能已經刪了
 # - created_at：什麼時候做的，由資料庫自動填入
