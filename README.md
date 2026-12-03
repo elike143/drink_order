@@ -24,7 +24,7 @@
 ## 為什麼這樣設計
 
 **價格只在後端算。**
-前端畫面上會顯示試算價格，但點單送出時，後端不收前端傳來的價格。
+前端畫面上會顯示試算價格，但點單送出時，後端不收前端傳來的價格，一律照菜單重新算一次。
 
 **用 Google 登入認人，用自己的 JWT 管權限。**
 登入時後端向 Google 驗證身分，第一次登入的人自動建立會員，再發一張 30 分鐘有效的 JWT 通行證，權限一律看帳號，改名字騙不過後端。
@@ -70,6 +70,7 @@ uvicorn app.main:app --reload     # 第一次啟動會自動建表、寫入菜�
 
 - 次數限制的紀錄存在記憶體，只適用一個程序，伺服器重開就清空
 - 用 Cloudflare 加上的 `CF-Connecting-IP` 認 IP，不用可以偽造的 `X-Forwarded-For`；但 Render 官方文件沒有寫這個行為，以後可能會變。換 IP 的人仍然能繞過單一 IP 的限制，全站上限擋得住灌資料，但有心人也能用它讓所有人一分鐘內都不能點單。現在已經有登入，下一步改成依帳號限制次數
+- 通行證 30 分鐘後過期，沒有自動延長，用到一半會被登出、要重新按 Google 登入
 - 用 `create_all` 建表：新增資料表會自動建立，但幫已經存在的表加欄位，要手動跑 `docs/SQL/` 裡的 SQL（本機和 Neon 都要）。下一步改用 Alembic
 - 加料規則用 if 依店名分支，每多一家店就要改程式
 - 還沒有自動測試，目前用 FastAPI 的 `TestClient` 寫臨時腳本手動驗證。下一步加 GitHub Actions，每次開 PR 自動跑 pytest
@@ -78,6 +79,8 @@ uvicorn app.main:app --reload     # 第一次啟動會自動建表、寫入菜�
 
 ## 更多細節
 
-- [API 一覽](docs/api.md)
+- [API 一覽](docs/api.md)：每支 API 誰能用、資料表欄位
 - [計價與點單規則](docs/pricing.md)：五十嵐、得正的加料價格，哪些點法會被拒絕
-- [部署](docs/deployment.md)：Render 和 Neon 的設定、資安設定、資料表結構變更
+- [部署](docs/deployment.md)：Render 和 Neon 的設定、環境變數、資安設定、資料表結構變更
+- [資料表變更 SQL](docs/SQL/)：幫已經存在的表加欄位時要手動跑的 SQL
+- [隱私權政策](app/static/privacy.html)：Google 登入發布正式版時要求的頁面
