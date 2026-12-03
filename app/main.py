@@ -3,9 +3,14 @@
 # - HTTPException：回傳錯誤訊息；StaticFiles：提供靜態檔案；FileResponse：回傳首頁的 HTML 檔
 # - select：組 SQL 查詢；Session：資料庫連線的型別
 # - Literal：限制查詢參數只能是幾個固定值；Sequence：唯讀的清單型別
-# - 專案自己的資料庫連線、資料表（models）、店家菜單對應表與計價函式、資料格式（schemas）、寫入次數限制
+# - Path：用檔案自己的位置算出資料夾路徑
+# - os：讀環境變數 ENABLE_DOCS；asynccontextmanager：寫 lifespan（啟動和關閉時要做的事）
+# - 專案自己的資料庫連線、資料表（models）、店家對應表與計價、冰塊檢查函式、資料格式（schemas）、寫入次數限制
+import os
 from collections.abc import Sequence
+from contextlib import asynccontextmanager
 from typing import Literal
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -14,24 +19,45 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, engine, get_db
-from app.menus.menu_data import MENUS, cup_price, seed_menu
+from app.menus.menu_data import SHOPS, check_ice, cup_price, seed_menu
 from app.models import Base, Cup, MenuItem, Order, User, ActionLog
 from app.rate_limit import limit_writes
 
 # 從 auth.py 借：發證機、會員警衛、權限檢查、Google 驗證處
 from app.auth import create_access_token, get_current_user, require_owner_or_admin, verify_google_token
-from app.schemas import CupCreate, CupOut, GoogleLoginIn, MenuItemOut, OrderCreate, OrderOut, TokenOut
+from app.schemas import CupCreate, CupOut, GoogleLoginIn, MenuItemOut, OrderCreate, OrderOut, ShopRulesOut, TokenOut
 
-# 啟動時的準備工作
+
+# 啟動時的準備工作，寫在 lifespan 裡：伺服器真的啟動時才做，光是 import main.py 不會連資料庫
 # - 建立資料庫表格（已經存在的表不會被修改）
 # - 把資料庫的菜單同步成 app/menus/ 裡的內容
-# - 建立名叫 Drink Order API 的 app，網址 /static 開頭的請求都去 app/static 資料夾找檔案
-Base.metadata.create_all(bind=engine)
-with SessionLocal() as db:
-    seed_menu(db)
+# - yield 之前是啟動時做的事，yield 之後是關閉時做的事（目前沒有）
+# 測試要用 with TestClient(app) 才會跑到這裡
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        seed_menu(db)
+    yield
 
-app = FastAPI(title="Drink Order API")
-app.mount("/static", StaticFiles(directory="app/static", html=True), name="static")
+
+# 網頁檔所在的資料夾：從 main.py 自己的位置去找旁邊的 static，不管從哪個資料夾啟動都找得到
+# __file__ 是 main.py 這個檔案的路徑，resolve() 換成完整路徑，parent 是它所在的 app 資料夾
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# API 文件頁（/docs、/redoc、/openapi.json）預設關閉，正式環境的人就看不到完整的 API 清單
+# 本機開發在 .env 寫 ENABLE_DOCS=true 才打開；None 代表不提供這個網址（回 404）
+ENABLE_DOCS = os.getenv("ENABLE_DOCS", "").lower() == "true"
+
+# 建立名叫 Drink Order API 的 app，啟動時跑 lifespan；網址 /static 開頭的請求都去 app/static 資料夾找檔案
+app = FastAPI(
+    title="Drink Order API",
+    lifespan=lifespan,
+    docs_url="/docs" if ENABLE_DOCS else None,
+    redoc_url="/redoc" if ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if ENABLE_DOCS else None,
+)
+app.mount("/static", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
 # 數量上限，避免有人用程式灌資料把資料庫塞滿
 # - ORDER_LIST_LIMIT：GET /orders 最多回傳最新的幾張單
@@ -64,21 +90,12 @@ def calc_price(item: MenuItem, size: str, toppings: Sequence[str]) -> int:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# 把資料存進資料庫並回傳
-# refresh 之後才拿得到資料庫產生的欄位，例如 id、開單時間
-def save(db: Session, obj):
-    db.add(obj)
-    db.commit()
-    db.refresh(obj)
-    return obj
-
-
 # ---------- 頁面 ----------
 
 # 首頁：不用查資料庫，直接把網頁送給瀏覽器
 @app.get("/")
 def home():
-    return FileResponse("app/static/index.html")
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 # ---------- 菜單 ----------
@@ -97,6 +114,16 @@ def list_menu(shop: str, db: Session = Depends(get_db)):
     if not items:
         raise HTTPException(status_code=404, detail="找不到這家店的菜單")
     return items
+
+
+# 看某家店的點單規則，例如 /shop-rules?shop=得正
+# 回傳可以加的料、固定冰塊的分類，都從 app/menus/ 裡這家店的檔案拿，前端不用再自己寫一份；沒有這家店回 404
+@app.get("/shop-rules", response_model=ShopRulesOut)
+def get_shop_rules(shop: str):
+    rules = SHOPS.get(shop)
+    if rules is None:
+        raise HTTPException(status_code=404, detail="找不到這家店")
+    return ShopRulesOut(toppings=rules.TOPPINGS, fixed_ice=rules.FIXED_ICE)
 
 
 # 試算一杯飲料多少錢，例如 /price?shop=五十嵐&drink=珍珠奶茶&size=L&toppings=布丁
@@ -133,11 +160,11 @@ def read_order(order: Order = Depends(get_order)):
 
 
 # 開一張新訂單，成功回 201，並回傳含 id 和開單時間的訂單
-# 店名必須是 MENUS 裡有菜單的店，否則回 400，避免繞過前端開出點不了任何飲料的空單（例如「麥當勞」）
+# 店名必須是 SHOPS 裡有的店，否則回 400，避免繞過前端開出點不了任何飲料的空單（例如「麥當勞」）
 # 寫入的路由都掛上 limit_writes，送太頻繁回 429
 @app.post("/orders", response_model=OrderOut, status_code=201, dependencies=[Depends(limit_writes)])
 def create_order(data: OrderCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    if data.shop_name not in MENUS:
+    if data.shop_name not in SHOPS:
         raise HTTPException(status_code=400, detail="沒有這家店的菜單")
     # 前端送來的店名，加上「是誰開的」，先放進暫存
     order = Order(**data.model_dump(), owner_id=user.id)
@@ -154,15 +181,21 @@ def create_order(data: OrderCreate, db: Session = Depends(get_db), user: User = 
 def log_action(db: Session, user: User, action: str, order_id: int, cup_id: int | None = None, detail: str | None = None) -> None:
     db.add(ActionLog(user_id=user.id, action=action, order_id=order_id, cup_id=cup_id, detail=detail))
 
-# 結單：要登入（401），而且是開單的人或管理者（403）；找不到訂單回 404
+# 結單：要登入（401），而且是開單的人或管理者（403）；找不到訂單回 404；已經結過單回 400
 @app.post("/orders/{order_id}/close", response_model=OrderOut, dependencies=[Depends(limit_writes)])
 def close_order(order: Order = Depends(get_order), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     # 拿這張單的開單人，跟現在登入的人比對
     require_owner_or_admin(order.owner_id, user)
+    # 已經結單就不要再結一次，否則操作紀錄會多一筆假的「結單」
+    if not order.is_open:
+        raise HTTPException(status_code=400, detail="這張訂單已經結單了")
     order.is_open = False
-    # 記下誰結了哪張單；save() 裡的 commit 會把結單和紀錄一起存進去
+    # 記下誰結了哪張單
     log_action(db, user, "close_order", order.id, detail=order.shop_name)
-    return save(db, order)
+    # 結單和紀錄一起存檔，再重新讀一次訂單
+    db.commit()
+    db.refresh(order)
+    return order
 
 
 # 刪除整張訂單：要登入（401），而且是開單的人或管理者（403）；找不到回 404
@@ -192,7 +225,10 @@ def google_login(data: GoogleLoginIn, db: Session = Depends(get_db)):
     else:
         user.email = info["email"]
         user.name = info.get("name", info["email"])
-    user = save(db, user)
+    # 存進會員名冊，再重新讀一次，拿到資料庫產生的會員編號
+    db.add(user)
+    db.commit()
+    db.refresh(user)
 
     # 發我們自己的通行證，sub 寫會員編號（轉成文字，JWT 規定 sub 要是字串）
     return TokenOut(access_token=create_access_token(str(user.id)))
@@ -209,7 +245,8 @@ def list_cups_in_order(order: Order = Depends(get_order)):
 # 新增一杯飲料，成功回 201
 # 1. 找不到訂單回 404；訂單已經結單、或已經滿 MAX_CUPS_PER_ORDER 杯回 400
 # 2. 在這家店的菜單裡找這杯飲料，菜單上沒有就回 400
-# 3. 店家規則：菜單標 ◆ 的飲料不能做熱飲；得正的奶蓋系列固定少冰
+# 3. 冰塊規則交給 check_ice：菜單標 ◆ 的飲料不能做熱飲、固定冰塊的分類（例如得正奶蓋固定少冰），不行回 400
+#    哪些分類固定什麼冰塊寫在 app/menus/ 各家店的 FIXED_ICE，這裡不寫死店家規則
 # 4. 價格只信任後端，由 calc_price 計算，規則不允許（包含同一種料重複）時回 400 和原因
 # 5. 前端資料加上算好的價格和訂單編號存進資料庫
 @app.post("/orders/{order_id}/cups", response_model=CupOut, status_code=201, dependencies=[Depends(limit_writes)])
@@ -223,10 +260,11 @@ def create_cup(data: CupCreate, order: Order = Depends(get_order), db: Session =
     if item is None:
         raise HTTPException(status_code=400, detail="菜單上沒有這杯飲料")
 
-    if data.ice == "熱飲" and not item.hot_ok:
-        raise HTTPException(status_code=400, detail="這杯飲料不建議做熱飲")
-    if item.category == "Cheese MILK FOAM" and data.ice != "少冰":
-        raise HTTPException(status_code=400, detail="奶蓋系列固定少冰")
+    # check_ice 不允許時丟 ValueError，這裡轉成 400 和原因
+    try:
+        check_ice(item, data.ice)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     price = calc_price(item, data.size, data.toppings)
     # 前端資料加上算好的價格、訂單編號、點單的人，先放進暫存
@@ -242,17 +280,19 @@ def create_cup(data: CupCreate, order: Order = Depends(get_order), db: Session =
 
 
 # 刪除一杯：要登入，而且是點這杯的人或管理者，已經結單就不能刪
+# 找訂單交給 get_order，跟其他路由一樣：找不到就回 404「找不到這張訂單」
 @app.delete("/orders/{order_id}/cups/{cup_id}", status_code=204, dependencies=[Depends(limit_writes)])
-def delete_cup(order_id: int, cup_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def delete_cup(cup_id: int, user: User = Depends(get_current_user), order: Order = Depends(get_order), db: Session = Depends(get_db)):
+    # 找這一杯，而且要確定它是這張單的，不然回 404
     cup = db.get(Cup, cup_id)
-    if not cup or cup.order_id != order_id:
+    if not cup or cup.order_id != order.id:
         raise HTTPException(status_code=404, detail="找不到這杯飲料")
     # 先確定這杯存在，才能拿它的 owner_id 來比對
     require_owner_or_admin(cup.owner_id, user)
-    order = db.get(Order, order_id)
-    if order is None or not order.is_open:
+    # 訂單已經由 get_order 找好了，這裡只要看還在不在收單
+    if not order.is_open:
         raise HTTPException(status_code=400, detail="已經結單，不能刪除")
     # 記下誰刪了哪一杯；下面的 commit 會把刪杯和紀錄一起存進去
-    log_action(db, user, "delete_cup", order_id, cup_id, detail=f"{cup.who_order} 的 {cup.drink_name}")
+    log_action(db, user, "delete_cup", order.id, cup_id, detail=f"{cup.who_order} 的 {cup.drink_name}")
     db.delete(cup)
     db.commit()

@@ -1,6 +1,6 @@
 # 五十嵐菜單，每一筆是 (分類, 品名, M 價格, L 價格, 可不可以做熱飲)
 # 熱飲欄位是 False 的，就是菜單上標 ◆ 不建議熱飲的品項
-FIFTY_LAN_MENU = [
+MENU = [
     # 找好茶：純茶與果茶；旺來紅在菜單上和柚子紅寫在同一格；養樂多綠、鮮柚綠標 ◆ 不建議熱飲
     ("找好茶", "茉莉綠茶", 35, 40, True),
     ("找好茶", "阿薩姆紅茶", 35, 40, True),
@@ -74,3 +74,52 @@ FIFTY_LAN_MENU = [
     ("找冰淇淋", "芒果青", 50, 60, True),
     ("找冰淇淋", "荔枝烏龍", 50, 60, True),
 ]
+
+# 這家店可以加的料，照畫面上顯示的順序；前端用 GET /shop-rules 拿到後產生勾選框
+TOPPINGS = ["珍珠", "波霸", "椰果", "布丁", "冰淇淋"]
+
+# 固定冰塊的分類（分類 → 只能選的冰塊）；五十嵐沒有，所以是空的
+FIXED_ICE: dict[str, str] = {}
+
+# 加料計價用的分組和價格
+# - TEAS：純茶，加珍波椰 M +5、L +10
+# - TOPPING_ADD_TOPPING：本身就有料的分類，加珍波椰一律 +10
+# - 其他飲料（一般）加珍波椰免費
+# - FLAT_TOPPINGS：不管哪種飲料都一樣價錢的料：布丁、冰淇淋 +15
+# - CHEWY_TOPPINGS：珍珠、波霸、椰果，價錢看飲料分組
+TEAS = {"茉莉綠茶", "阿薩姆紅茶", "四季春青茶", "黃金烏龍"}
+TOPPING_ADD_TOPPING = {"找口感", "招牌特調"}
+FLAT_TOPPINGS = {"布丁": 15, "冰淇淋": 15}
+CHEWY_TOPPINGS = {"珍珠", "波霸", "椰果"}
+CHEWY_PRICE_TEA = {"M": 5, "L": 10}
+CHEWY_PRICE_WITH_TOPPING = 10
+
+
+# 給分類和品名，回傳加料分組：品名在純茶名單裡是「純茶」，分類是找口感或招牌特調是「有料」，其他都是「一般」
+def get_topping_group(category: str, name: str) -> str:
+    if name in TEAS:
+        return "純茶"
+    if category in TOPPING_ADD_TOPPING:
+        return "有料"
+    return "一般"
+
+
+# 算這杯的加料要多收多少錢（分類、品名、杯型、加料清單）
+# 先用 get_topping_group 分組，再一個一個料看：
+# - 布丁、冰淇淋：查 FLAT_TOPPINGS
+# - 珍珠、波霸、椰果：純茶依杯型查 CHEWY_PRICE_TEA；有料 +CHEWY_PRICE_WITH_TOPPING；一般不加錢
+# - 五十嵐沒有的料（例如黃金珍珠）丟 ValueError，由路由轉成 400
+def topping_price(category: str, name: str, size: str, toppings) -> int:
+    group = get_topping_group(category, name)
+    total = 0
+    for topping in toppings:
+        if topping in FLAT_TOPPINGS:
+            total += FLAT_TOPPINGS[topping]
+        elif topping in CHEWY_TOPPINGS:
+            if group == "純茶":
+                total += CHEWY_PRICE_TEA[size]
+            elif group == "有料":
+                total += CHEWY_PRICE_WITH_TOPPING
+        else:
+            raise ValueError(f"五十嵐沒有{topping}")
+    return total

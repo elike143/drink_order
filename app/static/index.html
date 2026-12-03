@@ -421,8 +421,8 @@
   <script>
     // 共用的設定
     // - OPTIONS：尺寸、甜度、冰塊的選項，必須和後端 schemas.py 的 Literal 一字不差
-    // - TOPPINGS：每家店的加料選項，必須和後端 CupCreate 的 toppings 一字不差；新增店家時在這裡多寫一行
-    // - FIXED_LESS_ICE：這些分類的冰塊固定少冰，例如得正的奶蓋系列
+    // - shopRules：目前這張單的店家規則，由 GET /shop-rules 拿：可以加的料（toppings）、固定冰塊的分類（fixed_ice）
+    //   店家規則只寫在後端 app/menus/，新增店家時前端不用改；拿不到就當作沒有加料、沒有固定冰塊
     // - FIELD_NAMES：後端欄位名稱對應的中文，用來顯示 422 錯誤
     // - latestPriceRequest：第幾次試算價格；只採用最新那次的答案，避免舊答案晚回來蓋掉新的
     // - NAME_KEY：在瀏覽器記住名字時用的鑰匙
@@ -433,11 +433,7 @@
       sugar: ["正常", "9分", "少糖", "半糖", "微糖", "無糖"],
       ice: ["正常冰", "少冰", "去冰", "熱飲"],
     };
-    const TOPPINGS = {
-      "五十嵐": ["珍珠", "波霸", "椰果", "布丁", "冰淇淋"],
-      "得正": ["珍珠", "黃金珍珠", "焙烏龍茶凍"],
-    };
-    const FIXED_LESS_ICE = ["Cheese MILK FOAM"];
+    let shopRules = { toppings: [], fixed_ice: {} };
     const FIELD_NAMES = {
       shop_name: "店家", who_order: "名字", drink_name: "飲料", size: "尺寸",
       sugar: "甜度", ice: "冰塊", add: "備註", toppings: "加料", price: "價格",
@@ -669,8 +665,8 @@
     // - 沒設定加料的店就是空清單，整區隱藏
     // - 同一組用同一個 name「topping」，送出時用 getAll 一次拿全部
     // - 只顯示加料名稱；加多少錢由後端決定，這裡不寫
-    function buildToppingChips(container, shop) {
-      const list = TOPPINGS[shop] || [];
+    function buildToppingChips(container) {
+      const list = shopRules.toppings;
       container.closest("fieldset").hidden = list.length === 0;
       for (const value of list) {
         const label = document.createElement("label");
@@ -842,7 +838,8 @@
     }
 
     // 依選到的飲料決定冰塊、尺寸能不能選，並向後端試算價格
-    // 1. 冰塊：菜單標 ◆ 的飲料不能選熱飲；固定少冰的分類（例如奶蓋）少冰以外都不能選，並直接幫忙選好少冰；
+    // 1. 冰塊：菜單標 ◆ 的飲料不能選熱飲；固定冰塊的分類（shopRules.fixed_ice，例如得正奶蓋固定少冰）
+    //    規定以外的冰塊都不能選，並直接幫忙選好規定的冰塊；
     //    已經選了不能選的就取消
     // 2. 尺寸：菜單上沒有 L 價格的飲料只能點 M，已經選了 L 就自動改成 M
     // 3. 飲料或尺寸還沒選：價格清空（避免留著上一杯的價格），不用試算
@@ -850,13 +847,13 @@
     //    每次試算都有編號，等待期間使用者又改了選項，舊的答案或錯誤就丟掉
     //    失敗時價格維持空白，表單送不出去，避免用錯的價格，並顯示錯誤原因
     async function applyMenuItem(form, item, shop) {
-      const lessIceOnly = Boolean(item && FIXED_LESS_ICE.includes(item.category));
+      const fixedIce = item ? shopRules.fixed_ice[item.category] : undefined;
       for (const ice of form.querySelectorAll("input[name=ice]")) {
         const noHot = ice.value === "熱飲" && Boolean(item && !item.hot_ok);
-        ice.disabled = noHot || (lessIceOnly && ice.value !== "少冰");
+        ice.disabled = noHot || (fixedIce !== undefined && ice.value !== fixedIce);
         if (ice.disabled) ice.checked = false;
       }
-      if (lessIceOnly) form.querySelector("input[name=ice][value='少冰']").checked = true;
+      if (fixedIce !== undefined) form.querySelector(`input[name=ice][value='${fixedIce}']`).checked = true;
       const large = form.querySelector("input[name=size][value='L']");
       large.disabled = Boolean(item && item.price_l == null);
       if (large.disabled && large.checked) form.querySelector("input[name=size][value='M']").checked = true;
@@ -885,6 +882,7 @@
     // 1. 呼叫 GET /orders/{order_id} 拿這張訂單，再呼叫 GET /orders/{order_id}/cups；
     //    找不到或載入失敗就顯示錯誤並回首頁
     // 2. 呼叫 GET /menu?shop=店名（中文店名要先編碼）；沒有菜單（404）就算了，飲料改回自己輸入
+    //    再呼叫 GET /shop-rules?shop=店名 拿加料和固定冰塊；拿不到就當作沒有
     // 3. 填入店名、編號／時間／狀態、總金額（有千分位），畫出明細並顯示杯數和人數
     // 4. 還在收單：產生尺寸、甜度、冰塊三組選項（加料區沒有 data-group，另外產生）、這家店的加料勾選框，
     //    帶入上次填過的名字，按下送出時呼叫 submitCup；已經結單：拿掉點單紙，顯示已結單提示
@@ -905,6 +903,11 @@
       try {
         menu = await api(`/menu?shop=${encodeURIComponent(order.shop_name)}`);
       } catch { }
+      try {
+        shopRules = await api(`/shop-rules?shop=${encodeURIComponent(order.shop_name)}`);
+      } catch {
+        shopRules = { toppings: [], fixed_ice: {} };
+      }
 
       const page = fromTemplate("tpl-order");
       page.querySelector(".shop").textContent = order.shop_name;
@@ -918,7 +921,7 @@
       const form = page.querySelector("#form-cup");
       if (order.is_open) {
         page.querySelectorAll(".chips[data-group]").forEach((box) => buildChips(box, box.dataset.group));
-        buildToppingChips(page.querySelector(".topping-chips"), order.shop_name);
+        buildToppingChips(page.querySelector(".topping-chips"));
         form.who_order.value = readSavedName();
         form.addEventListener("submit", (event) => submitCup(event, orderId, form));
       } else {

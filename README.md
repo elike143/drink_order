@@ -64,7 +64,7 @@ uvicorn app.main:app --reload     # 第一次啟動會自動建表、寫入菜�
 
 `GOOGLE_CLIENT_ID` 要到 Google Cloud Console 建立「網頁應用程式」類型的 OAuth 用戶端，並把你的網址加進「已授權的 JavaScript 來源」。
 
-打開 http://127.0.0.1:8000/ 是點餐頁，http://127.0.0.1:8000/docs 可以直接測試每支 API。
+打開 http://127.0.0.1:8000/ 是點餐頁，http://127.0.0.1:8000/docs 可以直接測試每支 API（`.env` 要有 `ENABLE_DOCS=true`，正式環境不設就是關閉）。
 
 ## 已知限制
 
