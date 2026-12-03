@@ -4,7 +4,8 @@
 
 這是我轉職後端工程師培訓的結訓專題，主要練 API 設計和資料庫設計。
 
-<img width="1820" height="827" alt="點餐畫面" src="https://github.com/user-attachments/assets/e40fdea2-6ea8-4674-9a9d-1741de111f16" />
+<img width="1820" height="827" alt="點餐畫面" src="<img width="1008" height="513" alt="image" src="https://github.com/user-attachments/assets/ed875c20-e07d-402e-aa52-ff76512aeb65" />
+" />
 
 線上版：https://drink-order-8h9v.onrender.com/
 （Render 免費方案，閒置 15 分鐘會休眠，第一次打開要等大約 1 分鐘）
