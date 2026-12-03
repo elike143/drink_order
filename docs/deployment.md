@@ -36,10 +36,12 @@ flowchart LR
 | `SECRET_KEY` | 簽 JWT 通行證用的鑰匙，用 `python -c "import secrets; print(secrets.token_hex(32))"` 產生；跟本機的值不要一樣 |
 | `GOOGLE_CLIENT_ID` | Google 登入的用戶端編號，跟 `app/static/index.html` 裡的同一個 |
 | `ADMIN_EMAILS` | 管理者的 Gmail，多個用逗號隔開 |
+| `RATE_LIMIT_STORAGE_URI` | 選填。限流次數存在哪裡，設成 Render Key Value（Redis）的內部網址，例如 `redis://red-xxxx:6379`；沒設就存在記憶體（重開清空、多個程序各算各的） |
+| `ENABLE_DOCS` | 選填。正式環境不要設，`/docs` 就是關閉的；本機 `.env` 寫 `true` |
 
-少設任何一個，程式啟動時就會因為讀不到而當掉。Render 的網址也要加進 Google OAuth 用戶端的「已授權的 JavaScript 來源」，否則登入按鈕會報錯。
+上面必填的少設任何一個，程式啟動時就會因為讀不到而當掉。Render 的網址也要加進 Google OAuth 用戶端的「已授權的 JavaScript 來源」，否則登入按鈕會報錯。
 
-啟動時會自動建表，並把資料庫的菜單同步成 `app/menus/` 裡的內容（新增、更新價格、刪掉檔案裡已經沒有的品項），所以第一次部署不用另外初始化資料庫，之後改菜單也只要重新部署。
+伺服器啟動時（`main.py` 的 `lifespan`，光是 import 不會）會自動建表，並把資料庫的菜單同步成 `app/menus/` 裡的內容（新增、更新價格、刪掉檔案裡已經沒有的品項），所以第一次部署不用另外初始化資料庫，之後改菜單也只要重新部署。
 
 
 ## 專案結構
@@ -47,15 +49,15 @@ flowchart LR
 ```
 drink_order/
 ├── app/
-│   ├── main.py          # API 路由，加上共用的 get_order、calc_price、save
+│   ├── main.py          # API 路由，加上共用的 get_order、calc_price、log_action
 │   ├── models.py        # 資料表定義（SQLAlchemy）
 │   ├── schemas.py       # 送進來、送出去的資料格式（Pydantic）
 │   ├── database.py      # 資料庫連線設定
-│   ├── rate_limit.py    # 限制寫入次數（每個 IP、整個網站）
+│   ├── rate_limit.py    # 限制寫入次數（每個 IP、整個網站），用 limits 套件
 │   ├── menus/
-│   │   ├── menu_data.py # 啟動時同步菜單到資料庫、加料與整杯計價規則
-│   │   ├── fifty_lan.py # 五十嵐菜單
-│   │   └── de_zheng.py  # 得正菜單與加料價格
+│   │   ├── menu_data.py # 店名對應表 SHOPS、啟動時同步菜單、冰塊檢查、整杯計價
+│   │   ├── fifty_lan.py # 五十嵐菜單、加料、加料價格
+│   │   └── de_zheng.py  # 得正菜單、加料、加料價格、固定冰塊
 │   └── static/
 │       └── index.html   # 點餐網頁
 ├── docker-compose.yml   # PostgreSQL 容器設定
@@ -69,7 +71,7 @@ drink_order/
 - **價格只信任後端**：前端送來的價格一律重算
 - **參數化查詢**：所有查詢都透過 SQLAlchemy ORM，避免 SQL injection
 - **資料驗證**：店名必須是有菜單的店；甜度、冰塊、尺寸、加料用 Pydantic 的 `Literal` 限制合法值，同一種料不能重複
-- **限制寫入次數**：會改資料的請求每 60 秒同一個 IP 最多 20 次、整個網站最多 200 次，超過回 429；紀錄存在記憶體，所以只適用一個程序（Render 免費方案就是一個），伺服器重開會清空。來源 IP 看 Cloudflare 加上的 `CF-Connecting-IP`：Render 前面有一層 Cloudflare，而 Render 不會清掉使用者自己帶的 `X-Forwarded-For`、只會往後接，所以 `X-Forwarded-For` 的第一個可以偽造、最後一個是 Cloudflare 的 IP，都不能用
+- **限制寫入次數**：會改資料的請求每 60 秒同一個 IP 最多 20 次、整個網站最多 200 次，超過回 429；用 `limits` 套件（slowapi 底層用的就是它）算次數，設了 `RATE_LIMIT_STORAGE_URI` 就存在 Redis，伺服器重開不會清空、多個程序共用；Redis 連不到時放行並在紀錄留警告，不讓整個網站不能點單。來源 IP 看 Cloudflare 加上的 `CF-Connecting-IP`：Render 前面有一層 Cloudflare，而 Render 不會清掉使用者自己帶的 `X-Forwarded-For`、只會往後接，所以 `X-Forwarded-For` 的第一個可以偽造、最後一個是 Cloudflare 的 IP，都不能用
 - **數量上限**：一張單最多 100 杯，`GET /orders` 只回傳最新的 50 張，避免被灌資料後拖垮資料庫和網頁
 - **機密不進版控**：資料庫密碼放在 `.env`，已列入 `.gitignore`
 - **開發和正式環境分開**：兩邊的資料庫密碼不同；正式環境的密碼只存在 Render 後台

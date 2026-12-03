@@ -1,0 +1,4 @@
+# 開發和測試才需要的套件；正式環境（Render）只裝 requirements.txt
+# 第一行代表「先把 requirements.txt 的全部裝好」
+-r requirements.txt
+pytest

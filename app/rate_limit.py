@@ -1,24 +1,36 @@
 # 匯入需要的工具
-# - time：取得目前時間，算一分鐘內送了幾次
-# - deque：兩頭都能快速加減的清單，用來記每一次送出的時間
-# - Lock：同時有好幾個請求時，避免一起改同一份紀錄
+# - logging：限流的儲存空間連不到時，在伺服器的紀錄裡留一行警告
+# - os、load_dotenv：讀 .env 裡的 RATE_LIMIT_STORAGE_URI（次數記在哪裡）
+# - limits：成熟的限流套件（slowapi 底層用的就是它），負責「記次數、算一分鐘內送了幾次」
+#   - parse：把 "20/minute" 這種文字轉成限制規則
+#   - storage_from_string：照網址決定次數記在哪裡，memory:// 是記憶體、redis:// 是 Redis
+#   - MovingWindowRateLimiter：用「最近 60 秒」來算次數（滑動視窗），不會在整分鐘交界被多送一倍
 # - HTTPException、Request：回傳 429 錯誤、讀取請求的來源 IP
-import time
-from collections import deque
-from threading import Lock
+import logging
+import os
 
+from dotenv import load_dotenv
 from fastapi import HTTPException, Request
+from limits import parse
+from limits.storage import storage_from_string
+from limits.strategies import MovingWindowRateLimiter
+
+logger = logging.getLogger(__name__)
 
 # 限流設定：每 60 秒內，同一個 IP 最多 20 次、整個網站加起來最多 200 次寫入
-# 寫入指的是開單、點杯、結單、刪單、刪杯，看資料的請求不受限制
-WINDOW_SECONDS = 60
-PER_IP_LIMIT = 20
-GLOBAL_LIMIT = 200
+# 寫入指的是開單、點杯、結單、刪單、刪杯、登入，看資料的請求不受限制
+PER_IP_LIMIT = parse("20/minute")
+GLOBAL_LIMIT = parse("200/minute")
 
-# 紀錄：key 是 "ip:來源IP" 或 "all"，value 是最近一分鐘內每次寫入的時間
-# 紀錄只存在記憶體，伺服器重開就清空；Render 免費方案只跑一個程序，所以一份紀錄就夠
-_hits: dict[str, deque[float]] = {}
-_lock = Lock()
+# 次數記在哪裡，由環境變數 RATE_LIMIT_STORAGE_URI 決定
+# - 沒設定：memory://，記在這個程序的記憶體，重開就清空、多個程序各算各的；本機開發和測試用這個就夠
+# - 正式環境：設成 Render Key Value（Redis）的網址，例如 redis://red-xxxx:6379，
+#   次數存在 Redis，伺服器重開不會清空，開好幾個程序也共用同一份次數
+# 建立時還不會真的連 Redis，第一次記次數時才連
+load_dotenv()
+STORAGE_URI = os.getenv("RATE_LIMIT_STORAGE_URI", "memory://")
+storage = storage_from_string(STORAGE_URI)
+limiter = MovingWindowRateLimiter(storage)
 
 
 # 找出請求來自哪個 IP
@@ -34,33 +46,18 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-# 先丟掉超過 60 秒的舊紀錄，再看這個 key 在一分鐘內是不是已經到上限
-def _is_full(key: str, limit: int, now: float) -> bool:
-    hits = _hits.get(key)
-    if hits is None:
-        return False
-    while hits and hits[0] <= now - WINDOW_SECONDS:
-        hits.popleft()
-    return len(hits) >= limit
-
-
-# 清掉一分鐘內都沒有再送過的 IP，避免很多不同 IP 送過一次後，紀錄一直留在記憶體裡越堆越多
-def _sweep(now: float) -> None:
-    for key in [k for k, hits in _hits.items() if not hits or hits[-1] <= now - WINDOW_SECONDS]:
-        del _hits[key]
-
-
 # 給寫入的路由用 dependencies=[Depends(limit_writes)] 掛上
-# 1. 單一 IP 或全站任一個到上限，就回 429 並請對方等一下，這次不算進紀錄
-# 2. 沒到上限就把這次記下來，讓路由繼續執行
-# 3. 紀錄超過 1000 個 key 時順便清一次舊的
+# 1. 先算這個 IP：hit 會「沒到上限就記一次並回 True，到上限就不記並回 False」
+# 2. 這個 IP 沒超過，才算全站；全站滿了的話，這個 IP 剛剛那次已經記了，會多算一次，影響很小
+# 3. 任一個回 False 就回 429 請對方等一下
+# 4. Redis 連不到時（例如服務暫停）：放行這次並記一行警告，不讓整個網站因為限流壞掉而不能點飲料
+#    Redis 套件丟的錯誤種類很多，所以這裡接 Exception
 def limit_writes(request: Request) -> None:
-    now = time.monotonic()
-    ip_key = f"ip:{client_ip(request)}"
-    with _lock:
-        if _is_full("all", GLOBAL_LIMIT, now) or _is_full(ip_key, PER_IP_LIMIT, now):
-            raise HTTPException(status_code=429, detail="送出太頻繁了，請等一分鐘再試")
-        _hits.setdefault("all", deque()).append(now)
-        _hits.setdefault(ip_key, deque()).append(now)
-        if len(_hits) > 1000:
-            _sweep(now)
+    ip = client_ip(request)
+    try:
+        allowed = limiter.hit(PER_IP_LIMIT, "writes", "ip", ip) and limiter.hit(GLOBAL_LIMIT, "writes", "all")
+    except Exception:
+        logger.warning("限流的儲存空間連不到，這次先放行", exc_info=True)
+        return
+    if not allowed:
+        raise HTTPException(status_code=429, detail="送出太頻繁了，請等一分鐘再試")

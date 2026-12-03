@@ -8,3 +8,5 @@ httpx==0.28.1
 PyJWT==2.15.1
 google-auth==2.63.1
 requests==2.34.2
+limits[redis]==5.8.0
+redis==7.4.1
