@@ -87,3 +87,19 @@ class MenuItem(Base):
     price_m: Mapped[int]
     price_l: Mapped[int | None]
     hot_ok: Mapped[bool] = mapped_column(default=True)
+
+# 操作紀錄表 action_logs：結單、刪單、刪杯時各寫一筆，事後查得到是誰做的
+# - user_id：做這件事的人，指向 users.id
+# - action：做了什麼，close_order／delete_order／delete_cup 三種
+# - order_id、cup_id：對哪張單、哪一杯；故意不設外鍵，因為單和杯刪掉之後紀錄還要留著
+# - detail：當下的內容快照，例如「五十嵐，3 杯」，因為原本的資料可能已經刪了
+# - created_at：什麼時候做的，由資料庫自動填入
+class ActionLog(Base):
+    __tablename__ = "action_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    action: Mapped[str] = mapped_column(String(20))
+    order_id: Mapped[int]
+    cup_id: Mapped[int | None]
+    detail: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
