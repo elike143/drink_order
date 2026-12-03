@@ -475,6 +475,24 @@
       try { localStorage.setItem(NAME_KEY, name); } catch { }
     }
 
+    // 登出時忘掉名字，下一個在這台電腦登入的人才會填上他自己的 Google 名字
+    function clearSavedName() {
+      try { localStorage.removeItem(NAME_KEY); } catch { }
+    }
+
+    // 從 Google 身分證（三段用 . 隔開的 JWT）的中間那段讀出名字，只拿來預填欄位，不拿來判斷身分
+    // 中間那段是 base64url 編碼的 JSON；先轉回位元組再用 UTF-8 解，中文名字才不會變亂碼；讀不出來就回空字串
+    function readGoogleName(credential) {
+      try {
+        const part = credential.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+        const padded = part.padEnd(Math.ceil(part.length / 4) * 4, "=");
+        const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+        return JSON.parse(new TextDecoder().decode(bytes)).name || "";
+      } catch {
+        return "";
+      }
+    }
+
     // 通行證：放進抽屜、拿出來、丟掉；瀏覽器不允許儲存時就當作沒登入
     function readToken() {
       try { return localStorage.getItem(TOKEN_KEY) || ""; }
@@ -1046,6 +1064,11 @@
           body: JSON.stringify({ credential: response.credential }),
         });
         saveToken(data.access_token);
+        // 還沒記過名字，就先填上 Google 帳號的名字（欄位最多 10 個字，超過就截斷）；記過的暱稱不覆蓋，點單時照樣可以改
+        if (!readSavedName()) {
+          const googleName = readGoogleName(response.credential).trim().slice(0, 10);
+          if (googleName) saveName(googleName);
+        }
         renderAccountBar();
         showToast("已登入");
         route();
@@ -1064,9 +1087,10 @@
     if (window.google && google.accounts) initGoogle();
     else window.onGoogleLibraryLoad = initGoogle;
 
-    // 登出：丟掉通行證，換回 Google 按鈕
+    // 登出：丟掉通行證和記住的名字，換回 Google 按鈕
     document.getElementById("logout").addEventListener("click", () => {
       clearToken();
+      clearSavedName();
       renderAccountBar();
       showToast("已登出");
       route();

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, engine, get_db
 from app.menus.menu_data import MENUS, cup_price, seed_menu
-from app.models import Base, Cup, MenuItem, Order, User
+from app.models import Base, Cup, MenuItem, Order, User, ActionLog
 from app.rate_limit import limit_writes
 
 # 從 auth.py 借：發證機、會員警衛、權限檢查、Google 驗證處
@@ -139,9 +139,20 @@ def read_order(order: Order = Depends(get_order)):
 def create_order(data: OrderCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if data.shop_name not in MENUS:
         raise HTTPException(status_code=400, detail="沒有這家店的菜單")
-    # 前端送來的店名，加上「是誰開的」一起存
-    return save(db, Order(**data.model_dump(), owner_id=user.id))
+    # 前端送來的店名，加上「是誰開的」，先放進暫存
+    order = Order(**data.model_dump(), owner_id=user.id)
+    db.add(order)
+    # flush：先送進資料庫換到訂單編號，但還沒正式存檔；紀錄要用這個編號
+    db.flush()
+    log_action(db, user, "create_order", order.id, detail=order.shop_name)
+    # 訂單和紀錄一起存檔，再重新讀一次，拿到資料庫填的開單時間
+    db.commit()
+    db.refresh(order)
+    return order
 
+# 操作紀錄：只放進暫存，跟著同一次 commit 一起存檔，操作和紀錄要嘛都成功、要嘛都不算
+def log_action(db: Session, user: User, action: str, order_id: int, cup_id: int | None = None, detail: str | None = None) -> None:
+    db.add(ActionLog(user_id=user.id, action=action, order_id=order_id, cup_id=cup_id, detail=detail))
 
 # 結單：要登入（401），而且是開單的人或管理者（403）；找不到訂單回 404
 @app.post("/orders/{order_id}/close", response_model=OrderOut, dependencies=[Depends(limit_writes)])
@@ -149,6 +160,8 @@ def close_order(order: Order = Depends(get_order), db: Session = Depends(get_db)
     # 拿這張單的開單人，跟現在登入的人比對
     require_owner_or_admin(order.owner_id, user)
     order.is_open = False
+     # 記下誰結了哪張單；save() 裡的 commit 會把結單和紀錄一起存進去
+    log_action(db, user, "close_order", order.id, detail=order.shop_name)
     return save(db, order)
 
 
@@ -158,6 +171,8 @@ def close_order(order: Order = Depends(get_order), db: Session = Depends(get_db)
 def delete_order(order: Order = Depends(get_order), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     # 拿這張單的開單人，跟現在登入的人比對；不是本人也不是管理者就回 403，下面不會執行
     require_owner_or_admin(order.owner_id, user)
+    # 刪之前先拍快照：哪家店、有幾杯，因為刪掉之後就查不到了
+    log_action(db, user, "delete_order", order.id, detail=f"{order.shop_name}，{len(order.cups)} 杯")
     for cup in order.cups:
         db.delete(cup)
     db.delete(order)
@@ -181,6 +196,8 @@ def google_login(data: GoogleLoginIn, db: Session = Depends(get_db)):
 
     # 發我們自己的通行證，sub 寫會員編號（轉成文字，JWT 規定 sub 要是字串）
     return TokenOut(access_token=create_access_token(str(user.id)))
+
+
 # ---------- 飲料 ----------
 
 # 看某張訂單裡的所有飲料：找不到訂單回 404，找到就回傳它底下的每一杯
@@ -212,7 +229,16 @@ def create_cup(data: CupCreate, order: Order = Depends(get_order), db: Session =
         raise HTTPException(status_code=400, detail="奶蓋系列固定少冰")
 
     price = calc_price(item, data.size, data.toppings)
-    return save(db, Cup(**data.model_dump(), price=price, order_id=order.id,owner_id=user.id))
+        # 前端資料加上算好的價格、訂單編號、點單的人，先放進暫存
+    cup = Cup(**data.model_dump(), price=price, order_id=order.id, owner_id=user.id)
+    db.add(cup)
+    # flush：先送進資料庫換到這杯的編號，紀錄要用
+    db.flush()
+    log_action(db, user, "create_cup", order.id, cup.id, detail=f"{cup.who_order} 的 {cup.drink_name}")
+    # 這杯和紀錄一起存檔，再重新讀一次
+    db.commit()
+    db.refresh(cup)
+    return cup
 
 
 # 刪除一杯：要登入，而且是點這杯的人或管理者，已經結單就不能刪
@@ -226,5 +252,7 @@ def delete_cup(order_id: int, cup_id: int, db: Session = Depends(get_db), user: 
     order = db.get(Order, order_id)
     if order is None or not order.is_open:
         raise HTTPException(status_code=400, detail="已經結單，不能刪除")
+     # 記下誰結了哪張單；save() 裡的 commit 會把結單和紀錄一起存進去
+    log_action(db, user, "delete_cup", order_id, cup_id, detail=f"{cup.who_order} 的 {cup.drink_name}")
     db.delete(cup)
     db.commit()
