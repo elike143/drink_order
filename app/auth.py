@@ -9,9 +9,8 @@ from dotenv import load_dotenv
 import os
 from datetime import datetime, timedelta, timezone
 
-## 3 門口警衛
-# 在結單、刪單的門口加一位警衛（等 Google 登入階段再改成管理者或開單的人，
-# 檢查有沒有帶證、是不是真的、有沒有過期，三項都通過才放你進去，否則回 401。
+## 3 驗證通行證
+# 檢查請求有沒有帶通行證、是不是真的、有沒有過期，三項都通過才放行，否則回 401。
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -35,7 +34,7 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
 ## 1 
-# 發通行證的機器：給它一個名字（例如 "admin"），它還你一張通行證
+# 發通行證的機器：給它會員編號（例如 "3"），它還你一張通行證
 def create_access_token(sub: str) -> str:
     # 算出到期時間：現在加 30 分鐘
     expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -49,8 +48,8 @@ def create_access_token(sub: str) -> str:
 # auto_error=False：沒帶證時不要自己報錯，交給下面的警衛回中文訊息
 bearer_scheme = HTTPBearer(auto_error=False)
 
-# 門口的警衛：檢查有沒有帶證、證是不是真的、有沒有過期，都通過才回傳持證人
-def get_current_admin(credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme)) -> str:
+# 驗證通行證：檢查有沒有帶證、證是不是真的、有沒有過期，都通過才回傳證上的會員編號（sub）
+def verify_access_token(credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme)) -> str:
     # 沒帶證：請他先去登入
     if credentials is None:
         raise HTTPException(status_code=401, detail="請先登入", headers={"WWW-Authenticate": "Bearer"})
@@ -91,12 +90,8 @@ def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
-    # 沿用門口警衛：沒帶證、證是假的、證過期，它都會直接回 401；通過就拿到 sub（證上寫的「發給誰」）
-    sub = get_current_admin(credentials)
-
-    # 用帳密登入拿到的舊通行證，sub 是 "ERIC" 這種名字而不是數字，不是 Google 會員，請他改用 Google 登入
-    if not sub.isdigit():
-        raise HTTPException(status_code=401, detail="請用 Google 登入", headers={"WWW-Authenticate": "Bearer"})
+    # 先驗通行證：沒帶證、證是假的、證過期，都會直接回 401；通過就拿到 sub（證上寫的會員編號）
+    sub = verify_access_token(credentials)
 
     # 用會員編號去名冊（users 表）找人；證是真的但人被刪了，也當作沒登入
     user = db.get(User, int(sub))
