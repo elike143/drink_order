@@ -9,11 +9,6 @@ from dotenv import load_dotenv
 import os
 from datetime import datetime, timedelta, timezone
 
-## 2 登入櫃台
-# 從保險箱拿出管理者名冊，把你送來的帳號密碼跟名冊逐字核對，比對時間固定，
-# 別人量不出猜對了幾個字；兩項都對才放行，交給發證機發證，否則回 401。
-import secrets
-
 ## 3 門口警衛
 # 在結單、刪單的門口加一位警衛（等 Google 登入階段再改成管理者或開單的人，
 # 檢查有沒有帶證、是不是真的、有沒有過期，三項都通過才放你進去，否則回 401。
@@ -48,18 +43,6 @@ def create_access_token(sub: str) -> str:
     payload = {"sub": sub, "exp": expire}
     # 用密鑰簽名，然後交出去
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM) 
-
-## 2 
-# 從保險箱拿出管理者名冊：帳號和密碼
-ADMIN_USERNAME = os.environ["ADMIN_USERNAME"]
-ADMIN_PASSWORD = os.environ["ADMIN_PASSWORD"]
-
-# 櫃台人員翻名冊核對：帳號、密碼都對才回 True
-# 用 compare_digest 不用 ==，比對時間固定，別人量不出猜對了幾個字
-def check_admin(username: str, password: str) -> bool:
-    username_ok = secrets.compare_digest(username.encode(), ADMIN_USERNAME.encode())
-    password_ok = secrets.compare_digest(password.encode(), ADMIN_PASSWORD.encode())
-    return username_ok and password_ok
 
 ## 3
 # 從請求的 Authorization 便條裡，拿出 Bearer 後面的通行證

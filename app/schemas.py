@@ -8,11 +8,6 @@ from pydantic import BaseModel, Field, ConfigDict
 
 
 ## 2
-# 登入時送來的申請表：帳號、密碼都必填
-class LoginIn(BaseModel):
-    username: str = Field(min_length=1, max_length=50)
-    password: str = Field(min_length=1, max_length=100)
-
 # 登入成功領到的單子：通行證本身，加上它的種類
 class TokenOut(BaseModel):
     access_token: str
